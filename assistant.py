@@ -1925,6 +1925,31 @@ _WP_INTERNAL_URL = __import__("os").environ.get(
 )
 
 
+def _clan_rooms(rooms: list) -> list:
+    """Private Watch Parties (rooms "p-…", watch_private.py) are private: their video,
+    names and chat never reach the bot or MCP. watch_private_parties says they exist."""
+    import watch_private
+    return [rm for rm in rooms if not watch_private.is_private(str((rm or {}).get("roomId") or "").strip("/"))]
+
+
+@tool("watch_private_parties",
+      "Private Watch Parties: a member starts one and shares a link, and people with it (squad "
+      "members, or guests with no account who type a name) watch together outside the clan's "
+      "shared party. Lists the most recent ones: host (and their zitadel id), when it started "
+      "and expires (24 h max), when it ended, whether it's live, and how many members and guests "
+      "came in. Deliberately no links, guest names, chat or what's playing: a private party is "
+      "private. live=0 means none is on right now.",
+      {"type": "object", "properties": {
+          "limit": {"type": "integer", "description": "most recent N parties, 1-50, default 20"},
+      }})
+def _watch_private_parties(limit: int = 20) -> dict:
+    import watch_private
+    try:
+        return watch_private.summary(max(1, min(int(limit or 20), 50)))
+    except Exception as e:  # noqa: BLE001
+        return {"error": f"private parties unavailable: {e}"}
+
+
 @tool("watchparty_rooms",
       "List live WatchParty rooms with current video, participant count, and recent chat. "
       "Returns real-time in-memory state — no historical data is stored. "
@@ -1940,6 +1965,7 @@ def _watchparty_rooms(room_id: str | None = None) -> dict:
         rooms = r.json()
     except Exception as e:  # noqa: BLE001
         return {"error": f"watchparty unavailable: {e}"}
+    rooms = _clan_rooms(rooms)
     if room_id:
         slug = "/" + room_id.lstrip("/")
         rooms = [rm for rm in rooms if rm.get("roomId") == slug or rm.get("roomId") == room_id]
@@ -1968,6 +1994,7 @@ def _watchparty_chat(room_id: str, limit: int = 50) -> dict:
         rooms = r.json()
     except Exception as e:  # noqa: BLE001
         return {"error": f"watchparty unavailable: {e}"}
+    rooms = _clan_rooms(rooms)
     slug = "/" + room_id.lstrip("/")
     room = next((rm for rm in rooms if rm.get("roomId") in (slug, room_id)), None)
     if room is None:

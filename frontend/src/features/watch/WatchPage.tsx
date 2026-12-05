@@ -15,9 +15,10 @@ import { Library, useMoviesOff } from './Library'
 import { Orbs } from './Orbs'
 import { Chat, PresencePill, ReactionsTray, Roster } from './Social'
 import { Stage, usePlayerKeys } from './Stage'
+import { PrivateBar } from './Private'
 export { OrbPosControl } from './Settings'
 import {
-  attachLayout, canCall, canPopOut, clearVideo, popOut, exitFs, joinCall, leave, rejoin, setTitle, setVideo, start, useWatch, videoLabel, type WatchState,
+  attachLayout, canCall, canPopOut, clearVideo, popOut, exitFs, joinCall, leave, openParty, rejoin, setTitle, setVideo, start, useWatch, videoLabel, type WatchState,
   companionPlay, companionSkip, expectCompanion, flipCam, hearCallHere, roomTime, startCompanion, toggleMute, toggleVideo, watchHere,
 } from './session'
 import { fmtTime } from '../../lib/watch'
@@ -59,7 +60,7 @@ export function WatchPage({ visible }: { visible: boolean }) {
       {visible && <WatchTitle />}
       <div className="wp-head">
         {!moviesOff && <Link className="btn btn-ghost wp-movies" to="/watch" aria-label="Back to Movies"><Icon name="left" />Movies</Link>}
-        <h1 className="page-h1" tabIndex={-1}>Watch Party<HelpLink id="watch" /></h1>
+        <h1 className="page-h1" tabIndex={-1}>{s.priv ? 'Private party' : 'Watch Party'}<HelpLink id="watch" /></h1>
         <PresencePill s={s} />
         <Roster s={s} max={desktop ? 8 : 4} />
         {s.active && s.status !== 'idle' && (
@@ -67,6 +68,7 @@ export function WatchPage({ visible }: { visible: boolean }) {
         )}
       </div>
       <StatusBanner s={s} />
+      <PrivateBar s={s} />
       {s.myTv && !s.companion && s.status === 'live' && <CompanionOffer s={s} />}
       {s.quiet && !s.companion && (
         <div className="banner" role="status">
@@ -127,6 +129,13 @@ function StatusBanner({ s }: { s: WatchState }) {
         <div className="banner" role="alert">
           <span style={{ fontWeight: 700 }}>Sign in to rejoin</span>
           <a className="btn btn-secondary" href={loginUrl()}>Sign in</a>
+        </div>
+      )
+    case 'ended':
+      return (
+        <div className="banner" role="alert">
+          <span style={{ fontWeight: 700 }}>{s.error || 'This private party has ended.'}</span>
+          <button type="button" className="btn btn-secondary" onClick={() => openParty('')}>Go to the clan party</button>
         </div>
       )
     case 'idle':
@@ -235,13 +244,18 @@ function CallRow({ s }: { s: WatchState }) {
             <Icon name="cam" />{c.busy ? 'Starting…' : 'Join with camera'}
           </button>
         )}
-        <button
-          type="button" className="btn btn-secondary" disabled={!live} aria-haspopup="dialog" title="Ring everyone, or one person, into the Watch Party"
-          onClick={() => setRinging(true)}
-        >
-          <Icon name="phone" />Ring
-        </button>
-        <RingSheet kind="watch" open={ringing} onOpenChange={setRinging} />
+        {/* A private party isn't for the whole squad: its way in is the link (above). */}
+        {!s.priv && (
+          <>
+            <button
+              type="button" className="btn btn-secondary" disabled={!live} aria-haspopup="dialog" title="Ring everyone, or one person, into the Watch Party"
+              onClick={() => setRinging(true)}
+            >
+              <Icon name="phone" />Ring
+            </button>
+            <RingSheet kind="watch" open={ringing} onOpenChange={setRinging} />
+          </>
+        )}
         {canPopOut(s) && (
           <button type="button" className="btn btn-secondary" title="Keep the movie or the call in a floating window"
             onClick={() => { void popOut().then((ok) => { if (!ok) toast("This phone won't pop it out right now", 'warning') }) }}>

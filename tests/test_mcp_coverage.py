@@ -91,6 +91,8 @@ STORES: dict[str, list[str] | None] = {
     "/data/watchparty_events.db": ["watchparty_events_list"],
     "/data/watch_history.db": ["watch_history"],
     "/data/watch_diag.db": ["watch_diagnostics"],
+    "/data/watch_private.db": ["watch_private_parties"],  # metadata only: no links, guests or chat
+    "/data/watch/private_party.key": None,  # HMAC key for private party links and guest passes; a secret
     "/data/meeting_notes.db": ["huddle_meeting_notes", "huddle_meeting_get"],
     "/data/slap_thumbs.db": ["slap_thumbs"],
     "/data/slap_discover.db": ["slap_discover"],

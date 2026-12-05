@@ -10,7 +10,16 @@ export type WatchConfig = {
   /** STUN plus the TURN relay with a password that expires (absent on old servers). */
   iceServers?: RTCIceServer[]
 }
-export type Ticket = { ticket: string; expiresIn: number; room: string; viewer: { name: string; mod: boolean } }
+/** A private party (watch_private.py): its own room, joined with the host's link. */
+export type PrivateParty = { room: string; host: boolean; hostName: string; expires: number; link: string; guests?: number }
+export type Ticket = {
+  ticket: string; expiresIn: number; room: string; viewer: { name: string; mod: boolean; guest?: boolean }
+  private?: PrivateParty
+  /** A guest's ticket: whose party it is. */
+  party?: { hostName: string; expires: number }
+}
+export type GuestJoin = Ticket & { cfg: WatchConfig; party: { hostName: string; expires: number } }
+export type InviteInfo = { ok: boolean; hostName: string; expires: number; signedIn: boolean; room?: string }
 export type HistViewer = { name: string; position: number; finished: boolean; updated_at: number }
 export type HistItem = {
   url: string; source_url: string | null; kind: string | null; title: string; year: string | number | null
@@ -22,7 +31,19 @@ export type HistItem = {
 export type HistChat = { ts: number; name: string; msg: string; video_ts: number | null }
 
 export const getConfig = (signal?: AbortSignal) => request<WatchConfig>('/api/watch/config', { signal })
-export const joinRoom = (roomId: string) => request<Ticket>('/api/watch/join', { body: { roomId } })
+export const joinRoom = (roomId: string, invite = '') => request<Ticket>('/api/watch/join', { body: { roomId, ...(invite ? { invite } : {}) } })
+export const isPrivateRoom = (room: string) => /^p-[a-z0-9]{20,40}$/.test(room)
+/** Start a private party (you're the host). */
+export const startPrivate = () => request<PrivateParty>('/api/watch/private', { body: {} })
+/** The private parties I host or have joined that are still on. */
+export const myPrivate = (signal?: AbortSignal) => request<{ parties: PrivateParty[] }>('/api/watch/private', { signal, quiet401: true })
+export const endPrivate = (room: string) => request<{ ok: boolean; ended: boolean }>('/api/watch/private/end', { body: { room } })
+/** What a private party's link opens (no sign-in needed). */
+export const inviteInfo = (invite: string, signal?: AbortSignal) =>
+  request<InviteInfo>(`/api/watch/invite?i=${encodeURIComponent(invite)}`, { signal, quiet401: true })
+/** A guest (no account) comes in with the link and a name; the pass is an HttpOnly cookie. */
+export const guestJoin = (invite: string, name: string) => request<GuestJoin>('/api/watch/guest/join', { body: { invite, name }, quiet401: true })
+export const guestTicket = () => request<Ticket>('/api/watch/guest/ticket', { body: {}, quiet401: true })
 export const extract = (url: string) => request<{ url: string; title?: string; kind?: string }>('/api/watch/extract', { body: { url }, timeoutMs: 60_000 })
 export const setNickname = (nickname: string) => request<{ nickname: string; name: string }>('/api/watch/nickname', { body: { nickname } })
 /** Is another of my devices (a TV first) in the party right now? (companion mode) */

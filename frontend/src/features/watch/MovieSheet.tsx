@@ -20,6 +20,7 @@ import {
 import { ConfirmDialog } from '../clips/ClipSheet'
 import { Backdrop } from './MoviesHome'
 import { watchTogether } from './session'
+import { usePrivateStart } from './Private'
 
 export function useNow() {
   return useQuery({ queryKey: ['movies', 'now'], queryFn: ({ signal }) => getNow(signal), refetchInterval: 15_000, staleTime: 10_000 })
@@ -95,6 +96,7 @@ const hm = (min: number) => (min >= 60 ? `${Math.floor(min / 60)}h ${String(min 
 function Body({ d, onGenre, party, onGone }: { d: Details; onGenre: (g: string) => void; party: PartyPlay; onGone: () => void }) {
   const qc = useQueryClient()
   const [busy, setBusy] = useState(false)
+  const priv = usePrivateStart()
   const [confirmRemove, setConfirmRemove] = useState(false)
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ['movies', 'meta', d.imdb] })
@@ -173,9 +175,16 @@ function Body({ d, onGenre, party, onGone }: { d: Details; onGenre: (g: string) 
 
         <div className="mv-sheet-acts">
           {ready ? (
-            <button type="button" className="btn btn-primary mv-cta" onClick={() => party.play(streamUrl(d.id!), d.title)}>
-              <Icon name="play" />Watch together
-            </button>
+            <>
+              <button type="button" className="btn btn-primary mv-cta" onClick={() => party.play(streamUrl(d.id!), d.title)}>
+                <Icon name="play" />Watch together
+              </button>
+              {/* Its own party, with a link: for watching with someone outside the clan. */}
+              <button type="button" className="btn btn-secondary" disabled={priv.busy} onClick={() => void priv.go({ url: streamUrl(d.id!), title: d.title })}
+                title="Start a private party with this film: only people you send the link to can join, no account needed">
+                <Icon name="link" />{priv.busy ? 'Starting…' : 'Watch privately'}
+              </button>
+            </>
           ) : coming ? (
             <div className="mv-sheet-progress" role="status">
               <span className="find-chip" data-tone="live">{stateText(d.state, d.adding?.progress ?? d.progress)}</span>

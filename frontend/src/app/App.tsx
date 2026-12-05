@@ -26,6 +26,7 @@ import { TripsPage, TripPage } from '../features/trips/TripsPage'
 import { ReceiptsPage as TripReceiptsPage } from '../features/trips/ReceiptsPage'
 import { GetAppPage } from '../features/getapp/GetAppPage'
 import { MoviesHome } from '../features/watch/MoviesHome'
+import { JoinPage } from '../features/watch/JoinPage'
 import { NotificationsPage } from '../features/notifications/NotificationsPage'
 import { AudioSoundsPage } from '../features/audio-sounds/AudioSoundsPage'
 import { DeckPage } from '../features/deck/DeckPage'
@@ -55,6 +56,8 @@ export function App() {
         <BrowserRouter basename="/app">
           {isTV() ? <Suspense fallback={null}><TvApp /></Suspense> : (
           <Routes>
+            {/* A private party's link: open to people with no account, so no app shell. */}
+            <Route path="watch/join" element={<JoinPage />} />
             <Route element={<Shell />}>
               <Route index element={<SquadPage />} />
               <Route path="squad" element={<SquadPage />} />

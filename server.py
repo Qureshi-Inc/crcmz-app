@@ -78,6 +78,10 @@ _RL_LIMITS = {
     "tourney_read": (12, 600.0),  # screenshot reads on the AI server
     "custom_add": (6, 60.0),    # AI-flavored custom button creation
     "watch_join": (30, 60.0),   # Watch Ticket issuance (one per tab + reconnects)
+    "watch_private": (10, 3600.0),  # starting a private party
+    "watch_invite": (60, 600.0),    # opening a private party's link (per address)
+    "watch_guest_join": (12, 600.0),  # a guest typing their name in (per address)
+    "watch_guest": (60, 60.0),      # a guest's tickets and call tokens (per guest)
     "watch_extract": (5, 60.0),  # yt-dlp URL extraction (subprocess, keep tight)
     "watch_history": (40, 60.0),  # playback progress pings (one per ~15s per tab)
     "watch_history_title": (10, 60.0),  # naming a video by hand
@@ -882,7 +886,14 @@ _OPEN_PATHS = {"/health", "/v2/health", "/auth/login", "/auth/callback",
                "/invite",
                # Called by the Stripe bot, not a browser. The handler requires
                # VIP_INVITE_SECRET, CRCMZ_MACHINE_TOKEN or an admin session.
-               "/api/invites/vip"}
+               "/api/invites/vip",
+               # Private Watch Party links (watch_private.py). The page someone opens
+               # from the host's link, and what a guest (no account) uses in the party.
+               # Every handler checks the invite, or the signed guest pass in its
+               # cookie, and that the party is still on; none of them is the app.
+               "/app/watch/join", "/api/watch/invite", "/api/watch/guest/join",
+               "/api/watch/guest/ticket", "/api/watch/guest/call", "/api/watch/guest/hls",
+               "/api/watch/guest/keepalive"}
 
 
 # Session cookies used to fall back to the literal string "dev-insecure" when
@@ -5723,6 +5734,7 @@ async def giveaway_admin_reset(request: Request):
 # server/utils/watchTicket.ts for the verifying half.
 
 import watch as watch_mod
+import watch_private as _wpriv
 
 # Extra browser origins allowed to POST /api/watch/join (dev only).
 WATCH_EXTRA_ORIGINS = [
@@ -5929,9 +5941,22 @@ async def watch_join(request: Request):
     except Exception:  # noqa: BLE001
         body = {}
     room = watch_mod.canonical_room((body or {}).get("roomId"))
-    if not room or not watch_mod.is_allowed_room(room):
+    private = _wpriv.is_private(room)
+    if not room or not (private or watch_mod.is_allowed_room(room)):
         return JSONResponse({"detail": "invalid room"}, status_code=400,
                             headers={"Cache-Control": "no-store"})
+    party = None
+    if private:
+        # The host, a member who came in with the link before, or the link now.
+        try:
+            party = await asyncio.to_thread(_wpriv.admit, room, viewer["zitadelSubject"],
+                                            str((body or {}).get("invite") or ""))
+        except _wpriv.PartyError as e:
+            return JSONResponse({"detail": e.detail, "ended": e.status == 404}, status_code=e.status,
+                                headers={"Cache-Control": "no-store"})
+        if not await _wp_open_room(room):
+            return JSONResponse({"detail": "Watch Party server unreachable"}, status_code=503,
+                                headers={"Cache-Control": "no-store"})
 
     if WATCH_REQUIRE_PSN_LINK and not viewer["psnOnlineId"]:
         return JSONResponse({"detail": "link your PSN account to join"}, status_code=403,
@@ -5940,7 +5965,9 @@ async def watch_join(request: Request):
     # Scope the limiter per viewer so one person can't starve the room.
     _rate_limit("watch_join", viewer["viewerId"])
 
-    is_mod = await _is_watch_mod(viewer["zitadelSubject"])
+    host = bool(party and party["host_sub"] == viewer["zitadelSubject"])
+    # The host moderates their own private party (may remove someone).
+    is_mod = host or await _is_watch_mod(viewer["zitadelSubject"])
     try:
         minted = await asyncio.to_thread(
             watch_mod.mint_ticket,
@@ -5964,9 +5991,317 @@ async def watch_join(request: Request):
             "expiresIn": minted["expires_in"],
             "room": room,
             "viewer": {"name": viewer["displayName"], "mod": is_mod},
+            **({"private": _wp_public(party, host)} if party else {}),
         },
         headers={"Cache-Control": "no-store"},
     )
+
+
+# ── Private Watch Parties (watch_private.py) ─────────────────────────────────
+# A member starts one; it's its own WatchParty room with a link. Signed-in people with
+# the link join as themselves (POST /api/watch/join with the invite); everyone else is a
+# guest, on the /api/watch/guest/* endpoints below, which are open paths in the auth gate
+# and each check the guest pass (an HttpOnly cookie) and that the party is still on.
+
+_WP_GUEST_COOKIE = "crcmz_guest"
+# What's on in each private party right now: a guest may only stream that film.
+_wp_private_now: dict[str, str] = {}
+
+
+def _wp_link(room: str) -> str:
+    return f"https://{_PUBLIC_HOST}/app/watch/join?i={_wpriv.invite_for(room)}"
+
+
+def _wp_public(party: dict, host: bool) -> dict:
+    """What a member's page gets to know about a private party."""
+    return {"room": party["room"], "host": host, "hostName": party["host_name"],
+            "expires": int(party["expires"]), "link": _wp_link(party["room"]),
+            **({"guests": party["guests"]} if "guests" in party else {})}
+
+
+async def _wp_open_room(room: str) -> bool:
+    """Make sure the WatchParty server has the room (it forgets them on a restart)."""
+    import httpx as _hx
+    try:
+        async with _hx.AsyncClient(timeout=5) as c:
+            r = await c.post(f"{_WP_INTERNAL}/internal/rooms/private", json={"room": room})
+        if r.status_code != 200:
+            logger.warning("watch private: couldn't open %s: %s %s", room[:8], r.status_code, r.text[:120])
+        return r.status_code == 200
+    except Exception as e:  # noqa: BLE001
+        logger.warning("watch private: couldn't open %s: %s", room[:8], e)
+        return False
+
+
+async def _wp_close_room(room: str) -> None:
+    """End it on the WatchParty server (everyone in it is told, then dropped) and close
+    its call, so a guest's camera doesn't outlive the party."""
+    import httpx as _hx
+    try:
+        async with _hx.AsyncClient(timeout=5) as c:
+            await c.post(f"{_WP_INTERNAL}/internal/rooms/private/end", json={"room": room})
+    except Exception as e:  # noqa: BLE001
+        logger.warning("watch private: couldn't end %s on the party server: %s", room[:8], e)
+    _wp_private_now.pop(room, None)
+    if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET:
+        return
+    import jwt as _pyjwt
+    now = int(_time.time())
+    tok = _pyjwt.encode({"iss": LIVEKIT_API_KEY, "nbf": now, "exp": now + 60,
+                         "video": {"roomCreate": True, "roomAdmin": True, "room": f"watch-{room}"}},
+                        LIVEKIT_API_SECRET, algorithm="HS256")
+    base = LIVEKIT_URL.replace("wss://", "https://").replace("ws://", "http://").rstrip("/")
+    try:
+        async with _hx.AsyncClient(timeout=8) as c:
+            await c.post(f"{base}/twirp/livekit.RoomService/DeleteRoom", json={"room": f"watch-{room}"},
+                         headers={"Authorization": f"Bearer {tok}"})
+    except Exception as e:  # noqa: BLE001
+        logger.info("watch private: couldn't close the call for %s: %s", room[:8], e)
+
+
+async def _wp_split_rooms(c, rooms: list) -> list:
+    """The poller's rooms minus the private ones (remembering what each is playing).
+    A private room whose party is over (ended, or its 24 hours are up) is closed."""
+    live = await asyncio.to_thread(_wpriv.live_rooms)
+    clan = []
+    for rm in rooms:
+        rid = str((rm or {}).get("roomId") or "").strip("/")
+        if not _wpriv.is_private(rid):
+            clan.append(rm)
+        elif rid in live:
+            _wp_private_now[rid] = str(rm.get("video") or "")
+        else:
+            await _wp_close_room(rid)
+    return clan
+
+
+def _wp_client_ip(request: Request) -> str:
+    """For rate limits only (a forged header just moves you to another bucket)."""
+    for h in ("cf-connecting-ip", "x-real-ip"):
+        if v := (request.headers.get(h) or "").strip():
+            return v[:64]
+    if xf := (request.headers.get("x-forwarded-for") or "").split(",")[0].strip():
+        return xf[:64]
+    return request.client.host if request.client else ""
+
+
+@app.post("/api/watch/private")
+async def watch_private_start(request: Request):
+    """Start a private party: {room, link, expires, host: true}."""
+    if not _watch_same_origin(request):
+        return JSONResponse({"detail": "cross-origin request rejected"}, status_code=403)
+    viewer = await _watch_viewer(request)
+    if not viewer:
+        return JSONResponse({"detail": "authentication required"}, status_code=401)
+    _rate_limit("watch_private", viewer["zitadelSubject"])
+    try:
+        made = await asyncio.to_thread(_wpriv.create, viewer["zitadelSubject"], viewer["displayName"])
+    except _wpriv.PartyError as e:
+        return JSONResponse({"detail": e.detail}, status_code=e.status)
+    if not await _wp_open_room(made["room"]):
+        await asyncio.to_thread(_wpriv.end, made["room"], viewer["zitadelSubject"])
+        return JSONResponse({"detail": "Watch Party server unreachable"}, status_code=503)
+    party = await asyncio.to_thread(_wpriv.get, made["room"])
+    return JSONResponse(_wp_public(party, True), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/watch/private")
+async def watch_private_mine(request: Request):
+    """The private parties I host or have joined that are still on."""
+    viewer = await _watch_viewer(request)
+    if not viewer:
+        return JSONResponse({"detail": "authentication required"}, status_code=401)
+    sub = viewer["zitadelSubject"]
+    rows = await asyncio.to_thread(_wpriv.mine, sub)
+    return JSONResponse({"parties": [_wp_public(p, p["host_sub"] == sub) for p in rows]},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/watch/private/end")
+async def watch_private_end(request: Request):
+    """The host (or an admin) ends a private party: the link stops working and
+    everyone in it, guests too, is dropped."""
+    if not _watch_same_origin(request):
+        return JSONResponse({"detail": "cross-origin request rejected"}, status_code=403)
+    viewer = await _watch_viewer(request)
+    if not viewer:
+        return JSONResponse({"detail": "authentication required"}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    room = watch_mod.canonical_room((body or {}).get("room")) or ""
+    if not _wpriv.is_private(room):
+        return JSONResponse({"detail": "not a private party"}, status_code=400)
+    sub = viewer["zitadelSubject"]
+    admin = not await asyncio.to_thread(_wpriv.is_host, room, sub) and await _is_iam_admin(sub)
+    try:
+        was_on = await asyncio.to_thread(_wpriv.end, room, sub, admin=admin)
+    except _wpriv.PartyError as e:
+        return JSONResponse({"detail": e.detail}, status_code=e.status)
+    await _wp_close_room(room)
+    return JSONResponse({"ok": True, "ended": was_on}, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/watch/invite")
+async def watch_invite(request: Request, i: str = ""):
+    """What a private party's link opens: who's hosting, and whether it's still on.
+    A signed-in person also gets the room, to join as themselves. Open path."""
+    _rate_limit("watch_invite", _wp_client_ip(request))
+    party = await asyncio.to_thread(_wpriv.by_invite, i)
+    if not party:
+        return JSONResponse({"ok": False, "detail": "This link doesn't work any more. The party may have ended."},
+                            status_code=404, headers={"Cache-Control": "no-store"})
+    signed_in = bool(_get_session(request))
+    return JSONResponse({"ok": True, "hostName": party["host_name"], "expires": int(party["expires"]),
+                         "signedIn": signed_in, **({"room": party["room"]} if signed_in else {})},
+                        headers={"Cache-Control": "no-store"})
+
+
+def _wp_guest(request: Request) -> dict | None:
+    return _wpriv.read_pass(request.cookies.get(_WP_GUEST_COOKIE))
+
+
+def _wp_guest_ticket(g: dict) -> dict:
+    minted = watch_mod.mint_ticket(viewer=_wpriv.guest_viewer(g["room"], g["id"]), room=g["room"],
+                                   display_name=g["name"], guest=True)
+    logger.info("watch guest ticket issued room=%s jti=%s", g["room"][:8], minted["jti"])
+    return {"ticket": minted["ticket"], "expiresIn": minted["expires_in"], "room": g["room"],
+            "viewer": {"name": g["name"], "mod": False, "guest": True}}
+
+
+_WP_NO_GUEST = {"detail": "This private party has ended, or your guest pass has run out.", "ended": True}
+
+
+@app.post("/api/watch/guest/join")
+async def watch_guest_join(request: Request):
+    """A guest types their name on the link's page: {invite, name} → a guest pass
+    (HttpOnly cookie, until the party's 24 hours are up) and their first ticket."""
+    if not _watch_same_origin(request):
+        return JSONResponse({"detail": "cross-origin request rejected"}, status_code=403)
+    _rate_limit("watch_guest_join", _wp_client_ip(request))
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    try:
+        party, guest = await asyncio.to_thread(_wpriv.add_guest, str((body or {}).get("invite") or ""),
+                                               (body or {}).get("name"))
+    except _wpriv.PartyError as e:
+        return JSONResponse({"detail": e.detail, "ended": e.status == 404}, status_code=e.status,
+                            headers={"Cache-Control": "no-store"})
+    if not await _wp_open_room(party["room"]):
+        return JSONResponse({"detail": "Watch Party server unreachable"}, status_code=503)
+    g = {"room": party["room"], "id": guest["id"], "name": guest["name"]}
+    try:
+        out = await asyncio.to_thread(_wp_guest_ticket, g)
+    except watch_mod.WatchConfigError:
+        return JSONResponse({"detail": "watch party not configured"}, status_code=503)
+    cfg = watch_mod.client_config()
+    cfg["viewer"] = {"id": _wpriv.guest_viewer(g["room"], g["id"]), "name": g["name"], "nickname": "",
+                     "psnOnlineId": "", "mod": False}
+    cfg["iceServers"] = watch_mod.ice_servers(cfg["viewer"]["id"])
+    resp = JSONResponse({**out, "cfg": cfg, "party": {"hostName": party["host_name"], "expires": int(party["expires"])}},
+                        headers={"Cache-Control": "no-store"})
+    resp.set_cookie(_WP_GUEST_COOKIE, _wpriv.mint_pass(g["room"], guest, party["expires"]),
+                    max_age=max(60, int(party["expires"] - _time.time())), path="/api/watch/guest",
+                    httponly=True, secure=True, samesite="lax")
+    return resp
+
+
+@app.post("/api/watch/guest/ticket")
+async def watch_guest_ticket(request: Request):
+    """A guest's next Watch Ticket (every reconnect)."""
+    if not _watch_same_origin(request):
+        return JSONResponse({"detail": "cross-origin request rejected"}, status_code=403)
+    g = await asyncio.to_thread(_wp_guest, request)
+    if not g:
+        return JSONResponse(_WP_NO_GUEST, status_code=410, headers={"Cache-Control": "no-store"})
+    _rate_limit("watch_guest", g["id"])
+    if not await _wp_open_room(g["room"]):
+        return JSONResponse({"detail": "Watch Party server unreachable"}, status_code=503)
+    try:
+        out = await asyncio.to_thread(_wp_guest_ticket, g)
+    except watch_mod.WatchConfigError:
+        return JSONResponse({"detail": "watch party not configured"}, status_code=503)
+    return JSONResponse({**out, "party": {"hostName": g["party"]["host_name"], "expires": int(g["party"]["expires"])}},
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/watch/guest/call")
+async def watch_guest_call(request: Request):
+    """A guest's camera call token for their party. Body: {client, deviceId?}."""
+    if not _watch_same_origin(request):
+        return JSONResponse({"detail": "cross-origin request rejected"}, status_code=403)
+    g = await asyncio.to_thread(_wp_guest, request)
+    if not g:
+        return JSONResponse(_WP_NO_GUEST, status_code=410)
+    _rate_limit("watch_guest", g["id"])
+    if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET:
+        return JSONResponse({"detail": "calls aren't set up on this server"}, status_code=503)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    import re as _re
+    client = _re.sub(r"[^A-Za-z0-9_-]", "", str((body or {}).get("client") or ""))[:40]
+    if not client:
+        return JSONResponse({"detail": "client required"}, status_code=400)
+    device_id = _re.sub(r"[^A-Za-z0-9_-]", "", str((body or {}).get("deviceId") or ""))[:40]
+    room = g["room"]
+    token = _mk_livekit_token(f"guest:{g['id']}#{device_id or client}", g["name"], f"watch-{room}",
+                              {"client": client, "socket": client, "guest": "1"}, update_own_metadata=True)
+    return JSONResponse({"token": token, "url": LIVEKIT_URL, "room": f"watch-{room}"},
+                        headers={"Cache-Control": "no-store"})
+
+
+async def _wp_film_on(room: str, jf_id: str) -> bool:
+    """Is this library film what the guest's party is on? (asks the party server when
+    the poller's copy disagrees, so a film the host just put on plays at once)"""
+    def on(v: str) -> bool:
+        return bool(_re.search(rf"/api/watch/movies/stream/{jf_id}(?:~\d+)?/", v or ""))
+    if on(_wp_private_now.get(room, "")):
+        return True
+    import httpx as _hx
+    try:
+        async with _hx.AsyncClient(timeout=4) as c:
+            r = await c.get(f"{_WP_INTERNAL}/internal/rooms")
+        for rm in r.json() if r.status_code == 200 else []:
+            if str(rm.get("roomId") or "").strip("/") == room:
+                _wp_private_now[room] = str(rm.get("video") or "")
+    except Exception as e:  # noqa: BLE001
+        logger.info("watch guest: couldn't check what's on: %s", e)
+    return on(_wp_private_now.get(room, ""))
+
+
+@app.get("/api/watch/guest/hls")
+async def watch_guest_hls(request: Request, k: str = "", p: str = "", q: str = ""):
+    """A guest's stream of the library film their party is on: the same per-viewer
+    transcode as /api/watch/movies/stream/<k>/<p>, only for that one film."""
+    g = await asyncio.to_thread(_wp_guest, request)
+    if not g:
+        return JSONResponse(_WP_NO_GUEST, status_code=410)
+    jf_id, _gen = _movies.stream_key(k)
+    if not await _wp_film_on(g["room"], jf_id):
+        return JSONResponse({"detail": "That isn't what the party is watching."}, status_code=403)
+    return await _movies.serve_hls(f"guest:{g['id']}", k, p, q,
+                                   rewrite=lambda text: _wpriv.rewrite_playlist(text, k))
+
+
+@app.post("/api/watch/guest/keepalive")
+async def watch_guest_keepalive(request: Request):
+    """A paused guest keeps their transcode (see the members' /api/watch/movies/keepalive)."""
+    g = await asyncio.to_thread(_wp_guest, request)
+    if not g:
+        return JSONResponse(_WP_NO_GUEST, status_code=410)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        body = {}
+    jf_id, gen = _movies.stream_key(f"{body.get('id') or ''}{'~' + str(body['gen']) if body.get('gen') else ''}")
+    _, play = _movies._session_ids(f"guest:{g['id']}", jf_id, gen)
+    r = await _slap._jf("POST", "/Sessions/Playing/Ping", params={"playSessionId": play})
+    return JSONResponse({"ok": r.status_code < 400})
 
 
 # ── Watch history ────────────────────────────────────────────────────────────
@@ -6109,9 +6444,12 @@ async def _watch_chat_poller() -> None:
             try:
                 r = await c.get(f"{_WP_INTERNAL}/internal/rooms")
                 if r.status_code == 200:
-                    rooms = r.json()
+                    rooms = r.json() if isinstance(r.json(), list) else []
+                    # Private parties stay private: no "party is on", no now-playing on the
+                    # Movies home, no chat archive. Only what's on (the guest stream checks it).
+                    rooms = await _wp_split_rooms(c, rooms)
                     _movies.set_rooms(rooms)   # the Movies home shows what the party is on
-                    for rm in rooms if isinstance(rooms, list) else []:
+                    for rm in rooms:
                         if rm.get("chat"):
                             await asyncio.to_thread(
                                 _watch_history.ingest_room_chat,
@@ -7630,7 +7968,8 @@ async def watch_call_token(request: Request):
     except Exception:  # noqa: BLE001
         body = {}
     room = watch_mod.canonical_room((body or {}).get("room") or "crcmz")
-    if not room or not watch_mod.is_allowed_room(room):
+    if not room or not (watch_mod.is_allowed_room(room) or (
+            _wpriv.is_private(room) and await asyncio.to_thread(_wpriv.may_join, room, viewer["zitadelSubject"]))):
         return JSONResponse({"detail": "unknown room"}, status_code=400)
     import re as _re
     client = _re.sub(r"[^A-Za-z0-9_-]", "", str((body or {}).get("client") or ""))[:40]
@@ -8523,6 +8862,7 @@ import watchparty_events as _watchparty_events
 import watch_history as _watch_history
 import watch_diag as _watch_diag
 _wa.init()
+_wpriv.init()
 _facts.init()
 _meet.init()
 _chat.init()

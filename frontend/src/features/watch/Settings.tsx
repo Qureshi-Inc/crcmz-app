@@ -27,8 +27,9 @@ export function PlayerSettings({ s, onClose, inline }: { s: WatchState; onClose:
       {/* Also here because a narrow player drops its own Leave button. */}
       {c.on && <button type="button" className="btn btn-secondary wp-set-leave" onClick={() => { leaveCall(); onClose() }}><Icon name="leave" />Leave call</button>}
       {c.on && (s.mics.length > 1 || s.speakers.length > 1) && <Devices s={s} />}
-      <NameField s={s} />
-      <RallyField s={s} />
+      {/* A guest's name is the one they typed on the link's page; a private party isn't rallied. */}
+      {!s.guest && <NameField s={s} />}
+      {!s.guest && !s.priv && <RallyField s={s} />}
     </div>
   )
 }

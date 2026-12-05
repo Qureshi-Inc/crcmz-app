@@ -131,9 +131,10 @@ const SECTIONS: Section[] = [
         <li>Search finds any movie. Tap a poster for its details, cast and trailer.</li>
         <li><b>Add to library</b> brings a movie in: we pick the best copy (4K when there is one, else 1080p) and keep it on our server. Everyone gets a notification when it's added and when it's ready. Five a day each. Whoever added a movie (or an admin) can remove it with the bin.</li>
         <li><b>Watch together</b> on a movie we have starts the party with it, or switches the party to it (it asks first if everyone is watching something else).</li>
-        <li>The banner at the top shows when a party is on: tap <b>Join</b>. With nothing on, <b>Start</b> opens the party and <b>Paste a link</b> takes a YouTube link or a video link. Everyone sees it at the same time.</li>
+        <li>The banner at the top shows when a party is on: tap <b>Join</b>. With nothing on, <b>With the clan</b> opens the squad's party and <b>Paste a link</b> takes a YouTube link or a video link. Everyone sees it at the same time.</li>
+        <li><b>Private party</b> (on the banner, or <b>Watch privately</b> on a movie) is your own party: only people you send its <b>Invite link</b> to can join, and the clan isn't told. Squad members join as themselves; anyone else types a name and joins as a guest, no account needed. Guests watch, chat and talk on camera; you pick what's on and control playback, and you can remove someone. The link works for a day, or until you tap <b>End party</b>, which drops everyone. Your private parties are on the Watch home to rejoin.</li>
         <li>In the party, tap the camera button in the player to join with camera + mic. Tap it again to turn your camera off; the red phone leaves the call.</li>
-        <li><b>Ring everyone</b> under the player rings the squad's phones into the party (the Android app rings like a phone call). Once a minute.</li>
+        <li><b>Ring everyone</b> under the player rings the squad's phones into the party (the Android app rings like a phone call). Once a minute. Not in a private party: send its link instead.</li>
         <li>Tap 😀 in the player to react. Three of the same in a row sets off a party.</li>
         <li>Tap ⚙ in the player for camera position, flip camera, mic and speaker, your display name, and <b>Rally</b> (tells the WhatsApp group to join).</li>
         <li>In fullscreen, the cameras sit on the video and the chat button lets you type without leaving.</li>

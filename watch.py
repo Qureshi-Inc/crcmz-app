@@ -330,11 +330,12 @@ def key_source() -> str:
 # ── Ticket minting ───────────────────────────────────────────────────────────
 
 
-def mint_ticket(*, viewer: str, room: str, display_name: str, mod: bool = False) -> dict:
+def mint_ticket(*, viewer: str, room: str, display_name: str, mod: bool = False, guest: bool = False) -> dict:
     """Sign a Watch Ticket. Returns {"ticket", "expires_in", "jti", "kid"}.
 
     Only ever called after the caller has proven, via the existing Zitadel
-    session, who the person is.
+    session, who the person is, or (guest=True) after a private party's guest pass
+    checked out. A guest is never a mod, whatever the caller passes.
     """
     import jwt as _pyjwt  # PyJWT, imported lazily so import errors surface here
 
@@ -351,8 +352,13 @@ def mint_ticket(*, viewer: str, room: str, display_name: str, mod: bool = False)
         "exp": now + TICKET_TTL,
         "jti": jti,
     }
-    if mod:
-        # Room moderator (may kick). Only ever set from a Zitadel role check.
+    if guest:
+        # A private party's guest: the WatchParty server lets them watch, chat and
+        # call, and ignores their play / pause / seek / "put this on".
+        payload["guest"] = True
+    elif mod:
+        # Room moderator (may kick). Set from a Zitadel role check, or for the host
+        # of their own private party.
         payload["mod"] = True
     token = _pyjwt.encode(
         payload,

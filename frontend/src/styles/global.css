@@ -3313,6 +3313,25 @@ html[data-watchbar] .room-chat-fab { bottom: calc(var(--c-tabbar-h) + (var(--cal
 .btn.btn-sm { min-height: 32px; padding: 0 var(--space-3); font-size: var(--text-sm); }
 
 /* ── Watch Party · companion mode (the phone is the TV's camera, mic and remote) ── */
+/* Watch · private parties (watch_private.py): the bar in the party, the rows on the
+   Movies home, and the link's page for guests (/watch/join, outside the shell). */
+.wp-private { display: flex; align-items: center; gap: var(--space-3) var(--space-4); padding: var(--space-3) var(--space-4); margin-bottom: var(--space-4); flex-wrap: wrap; border-color: rgba(255, 196, 64, .35); }
+.wp-private-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 200px; }
+.wp-private-text .meta { margin: 0; }
+.wp-private-h { font-weight: 800; }
+.wp-private-acts { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.wp-private-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); }
+.wp-private-row { border-color: rgba(255, 196, 64, .35); }
+/* No app shell here: no sidebar to clear on a wide screen, no tab bar to clear on a phone. */
+.wp-join-main, html[data-sidebar-collapsed] .wp-join-main {
+  min-height: 100dvh; padding: max(var(--space-6), env(safe-area-inset-top)) var(--gutter) max(var(--space-8), env(safe-area-inset-bottom));
+}
+.wp-join { max-width: 560px; margin: 0 auto; padding: var(--space-6); display: grid; gap: var(--space-4); }
+.wp-join .page-h1 { margin: 0; }
+.wp-join p { margin: 0; }
+.wp-join-form { display: grid; gap: var(--space-2); }
+.wp-guest { max-width: 1400px; margin: 0 auto; }
+
 .wp-comp-offer { display: flex; align-items: center; gap: var(--space-4); padding: var(--space-4) var(--space-5); margin-bottom: var(--space-4); border-color: rgba(34, 230, 255, .35); flex-wrap: wrap; }
 .wp-comp-icon { font-size: 28px; line-height: 1; }
 .wp-comp-text { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 2px; }

@@ -19,8 +19,8 @@ import { isTV } from '../../lib/tv'
 import { openPip, pipElement, pipSupported, setPipStream, stopPip, streamOf } from '../../lib/pip'
 import * as lockScreen from '../../lib/mediaSession'
 import {
-  beacon, extract, fmtTime, getConfig, isDirect, isProxy, joinRoom, loadScript, REACTIONS, setNickname,
-  rally as postRally, ytId, type WatchConfig,
+  beacon, extract, fmtTime, getConfig, guestTicket, isDirect, isPrivateRoom, isProxy, joinRoom, loadScript, REACTIONS, setNickname,
+  rally as postRally, ytId, type GuestJoin, type PrivateParty, type Ticket, type WatchConfig,
 } from '../../lib/watch'
 
 // ── Minimal shapes of the three libraries loaded at runtime ─────────────────
@@ -47,10 +47,10 @@ declare global {
   interface Window { io?: IoFn; YT?: YtNs; Hls?: HlsNs; onYouTubeIframeAPIReady?: () => void; webkitAudioContext?: typeof AudioContext }
 }
 
-export type Status = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'failed' | 'kicked' | 'forbidden' | 'signin' | 'unavailable'
+export type Status = 'idle' | 'connecting' | 'live' | 'reconnecting' | 'failed' | 'kicked' | 'forbidden' | 'signin' | 'unavailable' | 'ended'
 export type ChatMsg = { id: string; msg: string; cmd?: string }
 export type Presence = { count: number; viewers: { id: string; name: string }[] }
-export type RosterEntry = { id: string; isMod?: boolean }
+export type RosterEntry = { id: string; isMod?: boolean; isGuest?: boolean }
 export type Call = { on: boolean; muted: boolean; micOnly: boolean; camOff: boolean; facing: 'user' | 'environment'; busy: boolean; note: string }
 export type Device = { id: string; label: string }
 export type Unblock = '' | 'play' | 'unmute'
@@ -116,6 +116,10 @@ export type WatchState = {
   roomPlaying: boolean
   /** You're in the party on a newer device too, so this one plays no call audio. */
   quiet: boolean
+  /** In a private party (its own room, joined with the host's link): who hosts it, its link. */
+  priv: PrivateParty | null
+  /** You're a guest (no account): you watch, chat and call; the host steers. */
+  guest: { hostName: string; expires: number } | null
 }
 export type SubTrack = { index: number; label: string; lang: string; text: boolean; forced: boolean }
 export type Clock = { t: number; dur: number; buf: number; live: boolean }
@@ -159,6 +163,7 @@ let state: WatchState = {
   fs: false, subs: [], sub: null, ytCc: false, extracting: false, extractUntil: 0, title: '', needGesture: false, histTick: 0,
   mics: [], speakers: [], micId: '', speakerId: '', orbPos: readOrbPos(),
   companion: '', myTv: '', myTvIsTv: false, hasCompanion: false, roomPlaying: false, quiet: false,
+  priv: null, guest: null,
 }
 let clock: Clock = { t: 0, dur: NaN, buf: 0, live: false }
 const listeners = new Set<() => void>()
@@ -214,6 +219,7 @@ function log(type: string, data?: unknown, level: 'debug' | 'info' | 'warn' | 'e
 function flushLog() {
   window.clearTimeout(logT); logT = 0
   if (!ring.length || !state.room) return
+  if (state.guest) { ring.length = 0; return }   // a guest has no account to file it under
   const events = ring.splice(0, 120)
   void beacon('/api/watch/log', { room: state.room, clientId: state.clientId, session: sessionId(), events }).then((r) => {
     if (!r || r.status === 429 || r.status >= 500) ring.unshift(...events.slice(-200))
@@ -344,9 +350,9 @@ export function attachVideo(el: HTMLVideoElement | null) {
   video = el
   el.volume = state.playerVol
   el.muted = state.playerMuted
-  el.addEventListener('play', () => { syncPlaying(); if (echo()) sock?.emit('CMD:play') })
+  el.addEventListener('play', () => { syncPlaying(); if (echo()) steer('CMD:play') })
   el.addEventListener('pause', () => {
-    syncPlaying(); if (echo() && !document.hidden) sock?.emit('CMD:pause')
+    syncPlaying(); if (echo() && !document.hidden) steer('CMD:pause')
     if (!pausedAt && el.getAttribute('src')) pausedAt = Date.now()
   })
   el.addEventListener('ended', syncPlaying)
@@ -466,15 +472,30 @@ export function unblock() {
   forceSync()
 }
 
+/** A guest can't steer the room (the party server ignores it too): say so, once in a while. */
+let guestToldAt = 0
+function guestNo(): boolean {
+  if (!state.guest) return false
+  if (Date.now() - guestToldAt > 4000) { guestToldAt = Date.now(); toast('The host controls playback') }
+  return true
+}
+/** Our own play/pause going out to the room. A guest's player snaps back to the room's
+ *  instead (their pause would only have paused them). */
+let snapT = 0
+function steer(ev: 'CMD:play' | 'CMD:pause') {
+  if (!state.guest) { sock?.emit(ev); return }
+  window.clearTimeout(snapT)
+  snapT = window.setTimeout(forceSync, 1200)
+}
 export function togglePlay() {
-  if (!state.kind) return
+  if (!state.kind || guestNo()) return
   intent = Date.now()
   if (isPlaying()) pause(); else play()
   window.setTimeout(tick, 60)
 }
 /** Seeks from our own controls. File seeks broadcast through 'seeked'; YouTube has no seek event, so announce those. */
 export function userSeek(t: number) {
-  if (!state.kind || !Number.isFinite(t)) return
+  if (!state.kind || !Number.isFinite(t) || guestNo()) return
   const d = duration()
   const to = Math.max(0, Number.isFinite(d) && d > 0 ? Math.min(t, d - 0.25) : t)
   intent = Date.now()
@@ -528,10 +549,9 @@ function mount(url: string) {
   lastResume = null
   set({ video: url, kind: '', ytFresh: false, playing: false, unblock: '', mediaError: '', subs: [], sub: null, ytCc: false })
   // A companion is the camera, mic and remote of a TV that plays the movie: no video here.
-  if (state.companion || companionPending > Date.now()) { void movieTitle(url); return }
-  void loadSubs(url)
+  if (state.companion || companionPending > Date.now()) { if (!state.guest) void movieTitle(url); return }
+  if (!state.guest) { void loadSubs(url); void movieTitle(url) }
   titleVideoChanged()
-  void movieTitle(url)
   if (!url) { lockScreen.release('watch'); return }
   const id = ytId(url)
   if (id) { set({ kind: 'yt', ytFresh: true }); mountYt(id); return }
@@ -559,12 +579,18 @@ function seekOnMeta() {
 let streamGen = 0
 const srcFor = (url: string) => (streamGen && isMovieStream(url) ? url.replace(/(\/stream\/[0-9a-f]{32})\//, `$1~${streamGen}/`) : url)
 const streamId = (url: string) => /\/stream\/([0-9a-f]{32})\//.exec(url)?.[1] ?? ''
+/** A guest has no session: a library film comes through the guest stream instead (one
+ *  exact path; the server rewrites the playlists' links to it). */
+const guestSrc = (src: string) => {
+  const m = /\/api\/watch\/movies\/stream\/([0-9a-f]{32}(?:~\d+)?)\/master\.m3u8/.exec(src)
+  return state.guest && m ? `/api/watch/guest/hls?k=${m[1]}&p=master.m3u8` : src
+}
 let autoRetryAt = 0
 
 function mountHls(url: string) {
   const v = video
   if (!v) return
-  const src = srcFor(url)
+  const src = guestSrc(srcFor(url))
   const which = (e: typeof engine) => { engine = e; log('video.engine', { engine: e, ua: uaKind(), resumeAt: pendingTS ? r1(pendingTS) : 0 }) }
   if (v.canPlayType('application/vnd.apple.mpegurl')) { which('native'); v.src = src; seekOnMeta(); return }
   loadScript('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js').then(() => {
@@ -617,8 +643,8 @@ function mountYt(id: string) {
           set({ ytFresh: e.data === -1 || e.data === 5, ...(e.data === 1 ? { unblock: '' as Unblock } : {}) })
           syncPlaying()
           if (!echo()) return
-          if (e.data === Y.PlayerState.PLAYING) sock?.emit('CMD:play')
-          if (e.data === Y.PlayerState.PAUSED) sock?.emit('CMD:pause')
+          if (e.data === Y.PlayerState.PLAYING) steer('CMD:play')
+          if (e.data === Y.PlayerState.PAUSED) steer('CMD:pause')
         },
       },
     })
@@ -665,6 +691,7 @@ function applyHost(h: { video?: string; videoTS?: number; paused?: boolean }) {
 }
 /** Every viewer tries after a random delay; whoever goes first wins and the rest see the video arrive. */
 function recoverHost(): boolean {
+  if (state.guest) return false
   const L = lastHost
   if (!L?.url || Date.now() - L.at > 180_000) return false
   lastHost = null
@@ -695,10 +722,46 @@ let retryT = 0
 let watchdog = 0
 let tsTimer = 0
 let kicked = false
+/** The private party is over (the host ended it, or its link ran out): no reconnecting. */
+let ended = false
+/** The party to join next: openParty() (a private one, maybe with its link's invite). */
+let wanted: { room: string; invite: string } | null = null
+/** A guest's join from the link's page: its config and room (there's no session to ask). */
+let guestJoined: { cfg: WatchConfig; room: string } | null = null
+
+function partyOver(msg: string) {
+  ended = true
+  window.clearTimeout(retryT)
+  endCall()
+  dropSock()
+  mount('')
+  set({ status: 'ended', error: msg, roster: [], presence: { count: 0, viewers: [] } })
+}
+
+/** Go to a party: a private one by its room (and the link's invite, the first time), or
+ *  the clan's ('' or 'crcmz'). Leaves the one you're in if it's another. */
+export function openParty(room = '', invite = '', priv: PrivateParty | null = null) {
+  const target = room || state.cfg?.defaultRoom || 'crcmz'
+  wanted = { room: target, invite }
+  if (state.active && state.room === target && state.status !== 'ended') return
+  if (state.active) leave()
+  // A party you just started: show it as yours at once (the ticket confirms it).
+  set({ priv: priv && priv.room === target ? priv : null })
+  start()
+}
+
+/** A guest from the link's page (no account): join the party as them. */
+export function startGuest(j: GuestJoin) {
+  guestJoined = { cfg: j.cfg, room: j.room }
+  set({ guest: { hostName: j.party.hostName, expires: j.party.expires }, priv: null })
+  if (state.active) leave()
+  start()
+}
 
 export function start() {
   if (state.active) return
   kicked = false
+  ended = false
   set({ active: true })
   _startIntervals()
   void boot()
@@ -706,16 +769,26 @@ export function start() {
 export async function boot() {
   set({ status: 'connecting', error: '' })
   let cfg: WatchConfig
-  try {
-    cfg = await getConfig()
-  } catch (e) {
-    set({ status: e instanceof ApiError && e.status === 401 ? 'signin' : 'unavailable' })
-    return
+  let room: string
+  if (guestJoined) {
+    // A guest: the link's page already joined and has the config and the room.
+    cfg = guestJoined.cfg
+    room = guestJoined.room
+  } else {
+    try {
+      cfg = await getConfig()
+    } catch (e) {
+      set({ status: e instanceof ApiError && e.status === 401 ? 'signin' : 'unavailable' })
+      return
+    }
+    // /watch/party?room=<id> (a Live Update's Join party): that party, if it's one of ours,
+    // or a private party (the server says whether you may). openParty() picks one too.
+    const linked = new URLSearchParams(location.search).get('room') || ''
+    const want = wanted?.room || linked
+    room = want && (cfg.rooms?.includes(want) || isPrivateRoom(want)) ? want : cfg.defaultRoom || 'crcmz'
+    if (state.priv?.room !== room) set({ priv: null })
   }
   if (!state.active) return
-  // /watch/party?room=<id> (a Live Update's Join party): that party, if it's one of ours.
-  const linked = new URLSearchParams(location.search).get('room') || ''
-  const room = linked && cfg.rooms?.includes(linked) ? linked : cfg.defaultRoom || 'crcmz'
   set({ cfg, room, myName: cfg.viewer?.name || '', isMod: !!cfg.viewer?.mod })
   try {
     await loadScript(`${cfg.origin || ''}${cfg.socketPath || '/socket.io'}/socket.io.js`)
@@ -735,7 +808,7 @@ function dropSock() {
 }
 function retry(code = '') {
   dropSock()
-  if (!state.active || kicked) return
+  if (!state.active || kicked || ended) return
   tries++
   if (tries > MAX_TRIES) {
     log('sock.give_up', { code }, 'error')
@@ -755,12 +828,18 @@ async function connect() {
   if (state.status !== 'reconnecting') set({ status: 'connecting' })
   let ticket: string
   try {
-    const t = await joinRoom(state.room)
+    const t: Ticket = state.guest ? await guestTicket()
+      : await joinRoom(state.room, wanted?.room === state.room ? wanted.invite : '')
     ticket = t.ticket
-    set({ myName: t.viewer?.name || state.myName, isMod: !!t.viewer?.mod })
+    set({ myName: t.viewer?.name || state.myName, isMod: !!t.viewer?.mod, ...(t.private ? { priv: t.private } : {}) })
   } catch (e) {
     if (e instanceof ApiError) {
       log('join.error', { status: e.status, detail: e.detail }, 'warn')
+      // A private party that's over (or one you weren't let into): say so, stop trying.
+      if (state.guest ? e.status === 410 || e.status === 404 : isPrivateRoom(state.room) && (e.status === 403 || e.status === 404)) {
+        partyOver(e.detail || 'This private party has ended.')
+        return
+      }
       if (e.status === 401) { endCall(); set({ status: 'signin' }); return }
       if (e.status === 403) { set({ status: 'forbidden', error: e.detail }); return }
       if (e.status === 503) { set({ status: 'unavailable' }); return }
@@ -802,7 +881,8 @@ function bind(s: Sock) {
     tries = 0
     awaitHost = true
     set({ status: 'live', error: '' })
-    startActivity('watch')
+    // A private party isn't announced to the squad ("X is in the Watch Party").
+    if (!isPrivateRoom(state.room)) startActivity('watch')
     void connectRoom()   // listen to the party's call (cameras of whoever's in it)
     syncCallAttrs()      // already in it: say which party socket this is now
     s.emit('watch:presence:get')
@@ -828,10 +908,12 @@ function bind(s: Sock) {
     // The call is its own LiveKit room, so it carries on; the roster comes back on reconnect.
     rawRoster = []
     set({ roster: [] })
-    if (kicked) { dropSock(); return }
+    if (kicked || ended) { dropSock(); return }
     retry('')
   })
   s.on('errorMessage', (m: string) => { log('sock.error_message', { msg: String(m || '') }, 'warn'); set({ error: String(m || '') }) })
+  // The host ended the private party: everyone in it is dropped.
+  s.on('watch:ended', () => { log('party.ended', undefined, 'warn'); partyOver('The host ended this private party.') })
   s.on('kicked', (d: { by?: string }) => {
     log('kicked', d, 'warn')
     kicked = true
@@ -923,6 +1005,7 @@ export function leave() {
   set({ status: 'idle', roster: [], presence: { count: 0, viewers: [] }, chat: [], error: '', companion: '', myTv: '', myTvIsTv: false, hasCompanion: false })
 }
 export function rejoin() {
+  if (ended) return
   kicked = false
   tries = 0
   if (!state.active) { start(); return }
@@ -946,6 +1029,7 @@ function titleVideoChanged() {
 }
 
 export async function setVideo(raw: string): Promise<boolean> {
+  if (guestNo()) return false
   const url = raw.trim()
   if (!sock?.connected) { set({ error: 'Connecting to the party…' }); return false }
   if (!url) return false
@@ -969,6 +1053,7 @@ export async function setVideo(raw: string): Promise<boolean> {
 }
 /** Play a film from the library for the whole room. */
 export function hostMovie(url: string, title: string): boolean {
+  if (guestNo()) return false
   if (!sock?.connected) { set({ error: 'Connecting to the party…' }); return false }
   srcOf[url] = url
   titleOf[url] = title
@@ -993,7 +1078,7 @@ export function watchTogether(url: string, title: string, resumeAt = 0) {
   }
   pendingHost = url
 }
-export function clearVideo() { set({ error: '' }); sock?.emit('CMD:host', '') }
+export function clearVideo() { if (guestNo()) return; set({ error: '' }); sock?.emit('CMD:host', '') }
 /** Once per 20 s: retry a library film by itself instead of showing the error. */
 function autoRetry(why: string): boolean {
   if (!isMovieStream(state.video) || Date.now() - autoRetryAt < 20_000) return false
@@ -1112,7 +1197,7 @@ async function movieTitle(url: string) {
 export function videoLabel(typedOnly = false): string {
   let label = state.title.trim() || titleOf[state.video] || ''
   // A library film whose title hasn't arrived yet: no filename ("master") meanwhile.
-  if (!label && MOVIE_STREAM.test(state.video)) { void movieTitle(state.video); return typedOnly ? '' : 'Movie' }
+  if (!label && MOVIE_STREAM.test(state.video)) { if (!state.guest) void movieTitle(state.video); return typedOnly ? '' : 'Movie' }
   if (!label && state.video && ytId(state.video)) { try { label = yt?.getVideoData?.().title || '' } catch { /* */ } }
   if (!label && state.video && !typedOnly) {
     try {
@@ -1148,7 +1233,7 @@ function sourceTitle(): string {
   return titleOf[state.video] || ''
 }
 function postHistory() {
-  if (!state.video || !state.kind) return
+  if (!state.video || !state.kind || state.guest) return
   const t = time()
   if (t === null || !Number.isFinite(t) || t < 5) return
   const d = duration()
@@ -1175,6 +1260,7 @@ function histCheck() {
 /** Resume a history item: seeks once the new video knows its length. */
 let resume: { t: number; url: string; prev: string; at: number } | null = null
 export function resumeItem(it: { url: string; source_url: string | null; position: number; finished: boolean; title: string; named_by: string | null; mine: { position: number; finished: boolean } | null }) {
+  if (guestNo()) return
   if (!sock?.connected) { set({ error: 'Connecting to the party…' }); return }
   const done = it.mine ? it.mine.finished : it.finished
   const t = done ? 0 : Math.max(0, (it.mine ? it.mine.position : it.position) - 3)
@@ -1241,7 +1327,7 @@ let _keepIv = 0
  *  viewer's transcode instead of stopping it (a restarted one breaks the stream). */
 function keepTranscode() {
   if (!state.active || state.kind !== 'file' || !video?.paused || !isMovieStream(state.video)) return
-  void request('/api/watch/movies/keepalive', { body: { id: streamId(state.video), gen: streamGen }, quiet401: true })
+  void request(state.guest ? '/api/watch/guest/keepalive' : '/api/watch/movies/keepalive', { body: { id: streamId(state.video), gen: streamGen }, quiet401: true })
     .catch((e: unknown) => log('stream.keepalive_failed', { msg: String((e as Error)?.message || e).slice(0, 120) }, 'warn'))
 }
 function _stopIntervals() {
@@ -1270,7 +1356,7 @@ document.addEventListener('visibilitychange', () => {
     // Auto-reconnect when the app returns to foreground and the socket died while backgrounded.
     const s = state.status
     if (s === 'failed' || s === 'reconnecting' ||
-        (s !== 'idle' && s !== 'signin' && s !== 'forbidden' && s !== 'kicked' && !sock?.connected)) {
+        (s !== 'idle' && s !== 'signin' && s !== 'forbidden' && s !== 'kicked' && s !== 'ended' && !sock?.connected)) {
       log('visibility.reconnect', { status: s })
       tries = 0
       window.clearTimeout(retryT)
@@ -1453,7 +1539,7 @@ function connectRoom(): Promise<LkRoom | null> {
       if (!ns || !state.active) return null
       for (let i = 0; ; i++) {
         try {
-          const t = await request<{ token: string; url: string; room: string }>('/api/watch/call/token', {
+          const t = await request<{ token: string; url: string; room: string }>(state.guest ? '/api/watch/guest/call' : '/api/watch/call/token', {
             body: {
               room: state.room || 'crcmz', client: state.clientId, deviceId: deviceId(),
               ...(isTV() ? { device: 'tv' } : {}), ...(state.companion ? { companion: state.companion } : {}),

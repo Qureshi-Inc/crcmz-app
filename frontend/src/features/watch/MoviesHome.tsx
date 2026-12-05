@@ -18,6 +18,8 @@ import {
 } from '../../lib/movies'
 import { useMoviesOff } from './Library'
 import { MovieSheet, useNow, usePartyPlay } from './MovieSheet'
+import { MyPrivateParties, usePrivateStart } from './Private'
+import { openParty } from './session'
 
 const LIST_TITLES: Record<ListKind, (g: string) => string> = {
   popular: (g) => (g ? `Popular ${g}` : 'Trending now'),
@@ -78,6 +80,7 @@ function Movies() {
         <h1 className="page-h1" tabIndex={-1}>Watch<HelpLink id="watch" /></h1>
       </div>
       <PartyBanner />
+      <MyPrivateParties />
       <form className="mv-search mv-home-search" role="search" onSubmit={(e) => { e.preventDefault(); setQ(text.trim()) }}>
         <label htmlFor="mv-q" className="sr-only">Search movies</label>
         <Icon name="search" className="mv-search-icon" />
@@ -114,6 +117,10 @@ function useLibraryLink() {
 // ── The party, at a glance ──────────────────────────────────────────────────
 function PartyBanner() {
   const now = useNow().data
+  const navigate = useNavigate()
+  const priv = usePrivateStart()
+  // The clan's party, even if you were last in a private one.
+  const clan = (search = '') => { openParty(''); navigate(`/watch/party${search}`) }
   const live = !!now && now.watching > 0
   // Watching on the TV: offer this phone as its camera, mic and remote (companion mode).
   const comp = useQuery({ queryKey: ['watch', 'companion'], queryFn: ({ signal }) => getCompanion(signal), enabled: live, refetchInterval: 15_000 }).data
@@ -138,17 +145,26 @@ function PartyBanner() {
             <span className="mv-party-h">Party on · {now.watching} watching</span>
             <span className="meta">{now.title ? `${now.paused ? 'Paused on' : 'Watching'} ${now.title}` : now.video ? 'Something is on' : 'Picking what to watch'}</span>
           </span>
-          <Link className="btn btn-primary" to="/watch/party"><Icon name="watch" />Join</Link>
+          <span className="mv-party-acts">
+            <button type="button" className="btn btn-primary" onClick={() => clan()}><Icon name="watch" />Join</button>
+            <button type="button" className="btn btn-secondary" disabled={priv.busy} onClick={() => void priv.go()}
+              title="Your own party: only people you send the link to can join, no account needed">
+              <Icon name="link" />{priv.busy ? 'Starting…' : 'Private party'}
+            </button>
+          </span>
         </>
       ) : (
         <>
           <span className="mv-party-text">
             <span className="mv-party-h">Start a watch party</span>
-            <span className="meta">Pick a movie below and press Watch together, or paste any video link.</span>
+            <span className="meta">With the clan (everyone hears it's on), or a private one: only people you send the link to can join, no account needed.</span>
           </span>
           <span className="mv-party-acts">
-            <Link className="btn btn-primary" to="/watch/party"><Icon name="watch" />Start</Link>
-            <Link className="btn btn-secondary" to="/watch/party?paste=1"><Icon name="link" />Paste a link</Link>
+            <button type="button" className="btn btn-primary" onClick={() => clan()}><Icon name="squad" />With the clan</button>
+            <button type="button" className="btn btn-secondary" disabled={priv.busy} onClick={() => void priv.go()}>
+              <Icon name="link" />{priv.busy ? 'Starting…' : 'Private party'}
+            </button>
+            <button type="button" className="btn btn-ghost" onClick={() => clan('?paste=1')}><Icon name="play" />Paste a link</button>
           </span>
         </>
       )}

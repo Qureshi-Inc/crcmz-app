@@ -153,8 +153,14 @@ function EmptyStage({ s }: { s: WatchState }) {
   return (
     <div className="wp-empty">
       <Icon name="watch" className="nav-icon wp-empty-icon" />
-      <p className="wp-empty-title">{live ? 'Nothing playing yet — paste a link' : 'Connecting to the party…'}</p>
-      {live && <p className="dim">YouTube, a video file or a page with a video on it.</p>}
+      {s.guest ? (
+        <p className="wp-empty-title">{live ? `Waiting for ${s.guest.hostName} to put something on` : 'Connecting to the party…'}</p>
+      ) : (
+        <>
+          <p className="wp-empty-title">{live ? 'Nothing playing yet — paste a link' : 'Connecting to the party…'}</p>
+          {live && <p className="dim">YouTube, a video file or a page with a video on it.</p>}
+        </>
+      )}
     </div>
   )
 }
@@ -207,7 +213,8 @@ function Overlay({ s, label, holdOn, holdOff, rxOpen, setRxOpen, setOpen, toggle
           </span>
         </div>
       )}
-      {!idle && (
+      {/* A guest watches along: the host (and the squad) steer. */}
+      {!idle && !s.guest && (
         <div className="wp-ov-mid">
           <Ctl icon="back10" label="Back 10 seconds" onClick={() => skip(-10)} disabled={live} />
           <Ctl icon={s.playing ? 'pause' : 'play'} label={playLabel} onClick={togglePlay} big />
@@ -220,11 +227,11 @@ function Overlay({ s, label, holdOn, holdOff, rxOpen, setRxOpen, setOpen, toggle
             {REACTIONS.map((e) => <button key={e} type="button" className="wp-rx-btn" disabled={!online} onClick={() => react(e)} aria-label={`React ${e}`}>{e}</button>)}
           </div>
         )}
-        {!idle && !live && <Seek t={c.t} dur={c.dur} buf={c.buf} holdOn={holdOn} holdOff={holdOff} />}
+        {!idle && !live && !s.guest && <Seek t={c.t} dur={c.dur} buf={c.buf} holdOn={holdOn} holdOff={holdOff} />}
         <div className="wp-ov-row">
           {!idle && (
             <>
-              <Ctl icon={s.playing ? 'pause' : 'play'} label={playLabel} onClick={togglePlay} />
+              {!s.guest && <Ctl icon={s.playing ? 'pause' : 'play'} label={playLabel} onClick={togglePlay} />}
               <Volume s={s} open={volOpen} setOpen={(v) => { setVolOpen(v); if (v) holdOn(); else holdOff() }} />
               <span className="wp-time num">
                 {live ? <><span className="wp-live-dot" aria-hidden="true" />LIVE</> : <>{fmtTime(c.t)}<span className="wp-time-sep"> / </span><span className="wp-time-dur">{fmtTime(c.dur)}</span></>}
