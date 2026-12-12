@@ -187,7 +187,46 @@ body:has(.deck-root) .toasts { z-index: 90; bottom: calc(16px + env(safe-area-in
 .deck-remove { align-self: center; font-size: 15px; padding: 8px; }
 .deck-danger { color: #ff8a8a; }
 
-/* Join AI: where should Hasaan join? */
-.deck-choice { max-width: 420px; width: calc(100% - 48px); }
-.deck-choice-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
-.deck-choice-btn { padding: 18px 12px; font-size: 17px; }
+/* Join AI: where should Hasaan join? A centred card on every screen, its two choices drawn
+   like deck keys (dark glass, accent caption, glowing logo, one big word). */
+.deck-pick {
+  position: fixed; inset: 0; z-index: 80; display: grid; place-items: center;
+  padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+  background: rgba(6, 5, 9, .72); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  animation: deck-pick-in .16s ease-out;
+}
+.deck-pick-card {
+  width: min(440px, 100%); padding: 16px 16px 14px; border-radius: 24px; color: #f3f1fa;
+  background: radial-gradient(120% 90% at 50% 0%, #1d1733 0%, #0e0c16 70%);
+  border: 1px solid rgba(255, 255, 255, .1); box-shadow: 0 24px 60px rgba(0, 0, 0, .65);
+  animation: deck-pick-pop .18s cubic-bezier(.2, .9, .3, 1.2);
+}
+.deck-pick-head { display: flex; align-items: center; gap: 10px; }
+.deck-pick-head h2 { flex: 1; margin: 0; font-size: 17px; font-weight: 700; letter-spacing: .02em; }
+.deck-pick-row { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 14px; }
+.deck-pick-key {
+  position: relative; aspect-ratio: 1; padding: 0; border-radius: 20px; cursor: pointer; color: #fff;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10%;
+  background: linear-gradient(160deg, color-mix(in srgb, var(--acc) 14%, #12101b) 0%, #0b0a11 75%);
+  border: 2px solid color-mix(in srgb, var(--acc) 75%, transparent);
+  box-shadow: 0 0 22px color-mix(in srgb, var(--acc) 30%, transparent), inset 0 0 26px color-mix(in srgb, var(--acc) 12%, transparent), 0 8px 22px rgba(0, 0, 0, .5);
+  transition: transform .08s, border-color .15s, box-shadow .15s;
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.deck-pick-key:hover { box-shadow: 0 0 30px color-mix(in srgb, var(--acc) 45%, transparent), inset 0 0 26px color-mix(in srgb, var(--acc) 16%, transparent), 0 8px 22px rgba(0, 0, 0, .5); }
+.deck-pick-key:active { transform: scale(.94); border-color: #fff; }
+.deck-pick-key:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.deck-pick-cap {
+  position: absolute; top: 9%; left: 10%; right: 10%; text-align: left;
+  font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--acc);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.deck-pick-key img {
+  width: 40%; margin-top: 8%; pointer-events: none;
+  filter: drop-shadow(0 0 6px var(--acc)) drop-shadow(0 0 14px color-mix(in srgb, var(--acc) 60%, transparent));
+}
+.deck-pick-word { font-size: clamp(15px, 4.8vw, 21px); font-weight: 800; letter-spacing: .05em; }
+.deck-pick-hint { margin: 12px 2px 0; font-size: 12px; opacity: .6; text-align: center; }
+@keyframes deck-pick-in { from { opacity: 0; } }
+@keyframes deck-pick-pop { from { opacity: 0; transform: scale(.94); } }
+@media (prefers-reduced-motion: reduce) { .deck-pick, .deck-pick-card { animation: none; } }

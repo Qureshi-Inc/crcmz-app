@@ -13,6 +13,8 @@ import { Icon } from '../../components/Icon'
 import { toast } from '../../components/toast'
 import { ApiError, getJSON, request } from '../../lib/http'
 import '../../styles/deck.css'
+import psLogo from './icons/playstation.svg'
+import discordLogo from './icons/discord.svg'
 
 type Choice = { id: string; label: string }
 // choices: the key asks where to go first (Join AI: PS Party or Discord) unless it's
@@ -29,6 +31,12 @@ function press(key: string, down: boolean, choice?: string) {
 }
 
 const BUSY = new Set(['in_party', 'joining', 'leaving'])
+
+// How each Join AI choice looks: a deck key (caption, glowing logo, one big word).
+const PICK: Record<string, { logo: string; acc: string; cap: string; word: string }> = {
+  ps: { logo: psLogo, acc: '#3b8cff', cap: 'PlayStation', word: 'PS PARTY' },
+  discord: { logo: discordLogo, acc: '#818cf8', cap: 'CRCMZ server', word: 'DISCORD' },
+}
 
 function hash(s: string) {
   let h = 5381
@@ -307,17 +315,26 @@ function ChoiceSheet({ title, choices, onPick, onClose }: { title: string; choic
   }, [onClose])
   // rendered next to the key's <button>, not in it: portal clicks bubble up the React tree
   return createPortal(
-    <div className="deck-sheet" role="dialog" aria-modal="true" aria-label={title} onClick={onClose}>
-      <div className="deck-sheet-body deck-choice" onClick={(e) => e.stopPropagation()}>
-        <header className="deck-modal-head">
+    <div className="deck-pick" role="dialog" aria-modal="true" aria-label={title} onClick={onClose}>
+      <div className="deck-pick-card" onClick={(e) => e.stopPropagation()}>
+        <header className="deck-pick-head">
           <h2>{title}</h2>
           <button type="button" className="deck-icon-btn" onClick={onClose} aria-label="Cancel"><Icon name="close" /></button>
         </header>
-        <div className="deck-choice-row">
-          {choices.map((c) => (
-            <button key={c.id} type="button" className="btn btn-primary deck-choice-btn" onClick={() => onPick(c.id)}>{c.label}</button>
-          ))}
+        <div className="deck-pick-row">
+          {choices.map((c) => {
+            const look = PICK[c.id]
+            return (
+              <button key={c.id} type="button" className="deck-pick-key" style={{ ['--acc' as string]: look?.acc ?? '#22d3ee' }}
+                onClick={() => onPick(c.id)} aria-label={c.label}>
+                <span className="deck-pick-cap">{look?.cap ?? 'Join'}</span>
+                {look && <img src={look.logo} alt="" draggable={false} />}
+                <span className="deck-pick-word">{look?.word ?? c.label.toUpperCase()}</span>
+              </button>
+            )
+          })}
         </div>
+        <p className="deck-pick-hint">Tap Join AI again to take him out.</p>
       </div>
     </div>,
     document.body,
