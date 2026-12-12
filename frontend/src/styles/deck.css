@@ -186,3 +186,8 @@ body:has(.deck-root) .toasts { z-index: 90; bottom: calc(16px + env(safe-area-in
 .deck-link { align-self: flex-start; padding: 0; border: 0; background: none; color: #22d3ee; font-size: 13px; text-decoration: underline; }
 .deck-remove { align-self: center; font-size: 15px; padding: 8px; }
 .deck-danger { color: #ff8a8a; }
+
+/* Join AI: where should Hasaan join? */
+.deck-choice { max-width: 420px; width: calc(100% - 48px); }
+.deck-choice-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 16px; }
+.deck-choice-btn { padding: 18px 12px; font-size: 17px; }

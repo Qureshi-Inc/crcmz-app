@@ -14,16 +14,21 @@ import { toast } from '../../components/toast'
 import { ApiError, getJSON, request } from '../../lib/http'
 import '../../styles/deck.css'
 
-type DeckKey = { key: string; label: string; group: 'sound' | 'ai'; state: string | null; hold: boolean }
+type Choice = { id: string; label: string }
+// choices: the key asks where to go first (Join AI: PS Party or Discord) unless it's
+// already busy / in a call, when a plain press takes Hasaan out.
+type DeckKey = { key: string; label: string; group: 'sound' | 'ai'; state: string | null; hold: boolean; choices?: Choice[] | null }
 type Live = { states: Record<string, string | null>; volume?: number | null; volume_max?: number; strip?: string | null }
 type Layout = Live & { keys: DeckKey[] }
 type Custom = { name: string; label: string; by?: string | null; custom_image: boolean }
 
 const errText = (e: unknown, fallback: string) => (e instanceof ApiError ? e.detail || fallback : fallback)
 
-function press(key: string, down: boolean) {
-  return request('/api/deck/press', { body: { key, down }, timeoutMs: 20_000 })
+function press(key: string, down: boolean, choice?: string) {
+  return request('/api/deck/press', { body: choice ? { key, down, choice } : { key, down }, timeoutMs: 20_000 })
 }
+
+const BUSY = new Set(['in_party', 'joining', 'leaving'])
 
 function hash(s: string) {
   let h = 5381
@@ -223,6 +228,7 @@ function DeckStrip({ sig, volume, max }: { sig: string | null; volume: number | 
 
 function DeckButton({ k, state, small }: { k: DeckKey; state: string | null | undefined; small?: boolean }) {
   const [down, setDown] = useState(false)
+  const [asking, setAsking] = useState(false)
   const held = useRef(false)
 
   const release = useCallback(() => {
@@ -240,9 +246,9 @@ function DeckButton({ k, state, small }: { k: DeckKey; state: string | null | un
     return () => { document.removeEventListener('visibilitychange', off); window.removeEventListener('pagehide', release); release() }
   }, [release])
 
-  const fire = () => {
+  const fire = (choice?: string) => {
     navigator.vibrate?.(12)
-    press(k.key, true).catch((err) => {
+    press(k.key, true, choice).catch((err) => {
       if (err instanceof ApiError && err.status === 429) return
       toast(errText(err, "Couldn't reach the deck"), 'error')
     })
@@ -256,13 +262,24 @@ function DeckButton({ k, state, small }: { k: DeckKey; state: string | null | un
   }
   const onTap = () => {
     if (k.hold) return
+    if (k.choices?.length && !BUSY.has(state || '')) {
+      setAsking(true)
+      return
+    }
     setDown(true)
     window.setTimeout(() => setDown(false), 160)
     fire()
   }
+  const choose = (id: string) => {
+    setAsking(false)
+    setDown(true)
+    window.setTimeout(() => setDown(false), 160)
+    fire(id)
+  }
 
   const src = `/api/deck/icon/${k.key}${state ? `?state=${encodeURIComponent(state)}` : ''}`
   return (
+    <>
     <button
       type="button"
       className={`deck-key${small ? ' small' : ''}${down ? ' down' : ''}${k.hold ? ' hold' : ''}`}
@@ -277,6 +294,33 @@ function DeckButton({ k, state, small }: { k: DeckKey; state: string | null | un
       <img src={src} alt="" draggable={false} />
       <span className="deck-label">{k.label}</span>
     </button>
+    {asking && k.choices && <ChoiceSheet title="Where should Hasaan join?" choices={k.choices} onPick={choose} onClose={() => setAsking(false)} />}
+    </>
+  )
+}
+
+function ChoiceSheet({ title, choices, onPick, onClose }: { title: string; choices: Choice[]; onPick: (id: string) => void; onClose: () => void }) {
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [onClose])
+  // rendered next to the key's <button>, not in it: portal clicks bubble up the React tree
+  return createPortal(
+    <div className="deck-sheet" role="dialog" aria-modal="true" aria-label={title} onClick={onClose}>
+      <div className="deck-sheet-body deck-choice" onClick={(e) => e.stopPropagation()}>
+        <header className="deck-modal-head">
+          <h2>{title}</h2>
+          <button type="button" className="deck-icon-btn" onClick={onClose} aria-label="Cancel"><Icon name="close" /></button>
+        </header>
+        <div className="deck-choice-row">
+          {choices.map((c) => (
+            <button key={c.id} type="button" className="btn btn-primary deck-choice-btn" onClick={() => onPick(c.id)}>{c.label}</button>
+          ))}
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
 

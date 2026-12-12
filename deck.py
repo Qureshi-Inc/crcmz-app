@@ -205,8 +205,11 @@ def build_router(get_session, fetch_clip=None) -> APIRouter:
         key = str(body.get("key", ""))
         if not key.isdigit():
             raise HTTPException(400, "which key?")
-        r = await call("POST", "/press", json={"key": key, "down": body.get("down", True) is not False,
-                                                "who": who(session)})
+        msg = {"key": key, "down": body.get("down", True) is not False, "who": who(session)}
+        choice = body.get("choice")
+        if isinstance(choice, str) and choice.isalnum() and len(choice) <= 20:
+            msg["choice"] = choice                 # e.g. Join AI -> "ps" | "discord"
+        r = await call("POST", "/press", json=msg)
         if r.status_code >= 400:
             try:
                 detail = r.json().get("detail")
