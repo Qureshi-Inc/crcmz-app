@@ -84,7 +84,7 @@ def configured() -> bool:
 
 
 def _jf_headers() -> dict[str, str]:
-    return {"X-Emby-Token": JELLYFIN_TOKEN}
+    return {"Authorization": f'MediaBrowser Token="{JELLYFIN_TOKEN}"'}
 
 
 async def _jf(method: str, path: str, **kw) -> httpx.Response:
