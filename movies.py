@@ -1846,6 +1846,20 @@ def history_meta(url: str) -> dict:
 
 
 # ── Streaming a film (one viewer's own transcode) ────────────────────────────
+async def _open_source(jf_id: str) -> None:
+    """Ask Jellyfin for PlaybackInfo before transcoding. Gelato items are stubs
+    (gelato://stub/...) until this call resolves them to a real stream; without it
+    ffmpeg can't open the input and every segment 500s."""
+    users = await slap._jf_users()
+    uid = next(iter(users.values()), {}).get("id", "")
+    try:
+        r = await slap._jf("POST", f"/Items/{jf_id}/PlaybackInfo", params={"UserId": uid}, json={"UserId": uid})
+        if r.status_code >= 400:
+            logger.warning("movies: PlaybackInfo for %s answered %s: %s", jf_id[:8], r.status_code, r.text[:200])
+    except httpx.HTTPError as e:
+        logger.warning("movies: PlaybackInfo for %s failed: %r", jf_id[:8], e)
+
+
 async def serve_hls(sub: str, key: str, path: str, query: str, rewrite=None):
     """One HLS request (playlist or segment) for viewer `sub`. A private party's guest
     has no session: server.py's guest stream calls this with their guest id, and
@@ -1857,6 +1871,8 @@ async def serve_hls(sub: str, key: str, path: str, query: str, rewrite=None):
     # with the viewer's watch_diag timeline: who (sub), which transcode (play), how it went.
     t0 = time.monotonic()
     who = f"film={jf_id[:8]} sub={sub[-6:]} play={params.get('PlaySessionId', '')[:8]}"
+    if path == "master.m3u8":
+        await _open_source(jf_id)
     if path.endswith(".m3u8"):
         r = await slap._jf("GET", jf_path, params=params)
         if r.status_code >= 400:
